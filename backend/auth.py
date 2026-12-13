@@ -14,7 +14,7 @@ from models import User
 
 SECRET_KEY = os.getenv("SECRET_KEY", "dev-secret-change-in-production")
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_HOURS = 24
+ACCESS_TOKEN_EXPIRE_HOURS = 1
 
 password_hasher = PasswordHash((BcryptHasher(),))
 bearer_scheme = HTTPBearer(auto_error=False)
