@@ -63,6 +63,7 @@ class TodoItem(Base):
     __tablename__ = "todo_items"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     list_id: Mapped[int] = mapped_column(
         ForeignKey("todo_lists.id", ondelete="CASCADE"), nullable=False, index=True
     )

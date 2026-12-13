@@ -38,6 +38,7 @@ function Icon({ name, size = 20 }) {
     bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></>,
     close: <><path d="m18 6-12 12M6 6l12 12" /></>,
     arrow: <><path d="M5 12h14M13 6l6 6-6 6" /></>,
+    grip: <><circle cx="9" cy="6" r="1" /><circle cx="15" cy="6" r="1" /><circle cx="9" cy="12" r="1" /><circle cx="15" cy="12" r="1" /><circle cx="9" cy="18" r="1" /><circle cx="15" cy="18" r="1" /></>,
   };
   return (
     <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -373,6 +374,45 @@ function Dashboard({ token, user, onLogout }) {
     }
   }
 
+  async function clearCompletedItems(list) {
+    const completedItems = list.items.filter((item) => item.is_done);
+    if (!completedItems.length || !window.confirm(`Clear ${completedItems.length} completed task${completedItems.length === 1 ? "" : "s"} from "${list.name}"?`)) return;
+    setError("");
+    try {
+      await apiRequest(`/lists/${list.id}/items/completed`, { token, method: "DELETE" });
+      setLists((current) => current.map((entry) => entry.id === list.id
+        ? { ...entry, items: entry.items.filter((item) => !item.is_done) }
+        : entry));
+    } catch (requestError) {
+      setError(requestError.message);
+    }
+  }
+
+  async function reorderItems(listId, draggedItemId, targetItemId) {
+    if (draggedItemId === targetItemId) return;
+    const list = lists.find((entry) => entry.id === listId);
+    if (!list) return;
+    const reorderedItems = [...list.items];
+    const sourceIndex = reorderedItems.findIndex((item) => item.id === draggedItemId);
+    const targetIndex = reorderedItems.findIndex((item) => item.id === targetItemId);
+    if (sourceIndex < 0 || targetIndex < 0) return;
+    const [draggedItem] = reorderedItems.splice(sourceIndex, 1);
+    reorderedItems.splice(sourceIndex < targetIndex ? targetIndex - 1 : targetIndex, 0, draggedItem);
+    setError("");
+    try {
+      const updatedItems = await apiRequest(`/lists/${listId}/items/order`, {
+        token,
+        method: "PUT",
+        body: JSON.stringify({ item_ids: reorderedItems.map((item) => item.id) }),
+      });
+      setLists((current) => current.map((entry) => entry.id === listId
+        ? { ...entry, items: updatedItems }
+        : entry));
+    } catch (requestError) {
+      setError(requestError.message);
+    }
+  }
+
   const navItems = [
     { id: "lists", label: "My Lists", icon: "lists", count: lists.length },
     { id: "today", label: "Today", icon: "calendar", count: allItems.filter((item) => item.due_date === today && !item.is_done).length },
@@ -425,7 +465,7 @@ function Dashboard({ token, user, onLogout }) {
                 <StatCard icon="check" value={`${progress}%`} label="Today's progress" color="pink" />
               </section>}
               <div className="list-heading"><h2>{viewTitle}</h2>{activeView === "lists" && <button className="round-button add-list-button" aria-label="Create a list" onClick={() => { setInput(""); setModal({ type: "list" }); }}><Icon name="plus" size={22} /></button>}</div>
-              {loading ? <div className="empty-state">Loading your lists…</div> : visibleLists.length ? <div className="lists-grid">{visibleLists.map((list) => <ListCard key={list.id} list={list} onAdd={() => { setInput(""); setDueDate(""); setModal({ type: "task", listId: list.id, listName: list.name }); }} onToggle={toggleItem} onEditItem={editItem} onRename={() => renameList(list)} onDelete={() => deleteList(list)} onDeleteItem={deleteItem} editable={activeView === "lists"} />)}</div> : <div className="empty-state"><div className="empty-icon"><Icon name={activeView === "lists" ? "lists" : "done"} size={25} /></div><h3>{activeView === "lists" ? "Your first list starts here" : "Nothing to see here yet"}</h3><p>{activeView === "lists" ? "Create a list and gather all your next steps in one place." : "Tasks matching this view will show up here."}</p>{activeView === "lists" && <button className="button button-primary" onClick={() => { setInput(""); setModal({ type: "list" }); }}><Icon name="plus" size={18} /> Create your first list</button>}</div>}
+              {loading ? <div className="empty-state">Loading your lists…</div> : visibleLists.length ? <div className="lists-grid">{visibleLists.map((list) => <ListCard key={list.id} list={list} onAdd={() => { setInput(""); setDueDate(""); setModal({ type: "task", listId: list.id, listName: list.name }); }} onToggle={toggleItem} onEditItem={editItem} onRename={() => renameList(list)} onDelete={() => deleteList(list)} onDeleteItem={deleteItem} onClearCompleted={() => clearCompletedItems(list)} onReorderItems={reorderItems} editable={activeView === "lists"} />)}</div> : <div className="empty-state"><div className="empty-icon"><Icon name={activeView === "lists" ? "lists" : "done"} size={25} /></div><h3>{activeView === "lists" ? "Your first list starts here" : "Nothing to see here yet"}</h3><p>{activeView === "lists" ? "Create a list and gather all your next steps in one place." : "Tasks matching this view will show up here."}</p>{activeView === "lists" && <button className="button button-primary" onClick={() => { setInput(""); setModal({ type: "list" }); }}><Icon name="plus" size={18} /> Create your first list</button>}</div>}
             </>
           )}
         </div>
@@ -441,15 +481,31 @@ function StatCard({ icon, value, label, color }) {
   return <article className="stat-card"><span className={`stat-icon ${color}`}><Icon name={icon} size={21} /></span><div><strong>{value}</strong><span>{label}</span></div></article>;
 }
 
-function ListCard({ list, onAdd, onToggle, onEditItem, onRename, onDelete, onDeleteItem, editable }) {
+function ListCard({ list, onAdd, onToggle, onEditItem, onRename, onDelete, onDeleteItem, onClearCompleted, onReorderItems, editable }) {
+  const [taskFilter, setTaskFilter] = useState("all");
   const done = list.visibleItems.filter((item) => item.is_done).length;
   const total = list.visibleItems.length;
   const openCount = list.items.filter((item) => !item.is_done).length;
+  const completedCount = list.items.length - openCount;
   const percent = total ? Math.round((done / total) * 100) : 0;
+  const activeTaskFilter = editable ? taskFilter : "all";
+  const filteredItems = list.visibleItems.filter((item) => (
+    activeTaskFilter === "open" ? !item.is_done : activeTaskFilter === "done" ? item.is_done : true
+  ));
   return <article className="list-card">
     <div className="list-card-heading"><h3><span className="list-icon"><Icon name="lists" size={17} /></span>{list.name}</h3>{editable && <div className="list-actions"><button className="icon-button" aria-label={`Rename ${list.name}`} onClick={onRename}><Icon name="edit" size={16} /></button><button className="icon-button" aria-label={`Delete ${list.name}`} onClick={onDelete}><Icon name="trash" size={16} /></button></div>}</div>
     <div className="progress-info"><span>{openCount} open</span><span>{percent}% done</span></div><div className="progress-track"><span style={{ width: `${percent}%` }} /></div>
-    <ul className="task-list">{list.visibleItems.length ? list.visibleItems.map((item) => <li key={item.id} className={item.is_done ? "task-done" : ""}><button className={`task-check ${item.is_done ? "checked" : ""}`} onClick={() => onToggle(item)} aria-label={`${item.is_done ? "Mark incomplete" : "Complete"}: ${item.title}`}>{item.is_done && <Icon name="check" size={14} />}</button><span className="task-title">{item.title}{item.due_date && <small className="task-due">{item.due_date}</small>}</span><button className="task-edit" aria-label={`Edit ${item.title}`} onClick={() => onEditItem(item)}><Icon name="edit" size={15} /></button>{editable && <button className="task-delete" aria-label={`Delete ${item.title}`} onClick={() => onDeleteItem(item)}><Icon name="close" size={15} /></button>}</li>) : <li className="no-tasks">No tasks in this view</li>}</ul>
+    {editable && <div className="list-task-tools"><div className="task-filter" role="group" aria-label={`Filter ${list.name} tasks`}>{[["all", "All"], ["open", "Open"], ["done", "Done"]].map(([value, label]) => <button key={value} className={taskFilter === value ? "active" : ""} aria-pressed={taskFilter === value} onClick={() => setTaskFilter(value)}>{label}</button>)}</div>{completedCount > 0 && <button className="clear-completed" onClick={onClearCompleted}>Clear completed</button>}</div>}
+    <ul className="task-list">{filteredItems.length ? filteredItems.map((item) => {
+      const overdue = !item.is_done && item.due_date && item.due_date < getLocalDate();
+      return <li key={item.id} className={`${item.is_done ? "task-done" : ""}${overdue ? " task-overdue" : ""}`} onDragOver={(event) => { if (editable && taskFilter === "all") event.preventDefault(); }} onDrop={(event) => { if (!editable || taskFilter !== "all") return; event.preventDefault(); const draggedId = Number(event.dataTransfer.getData("text/plain")); if (draggedId) onReorderItems(list.id, draggedId, item.id); }}>
+        <div className="task-completion"><button className={`task-check ${item.is_done ? "checked" : ""}`} onClick={() => onToggle(item)} aria-label={`${item.is_done ? "Mark undone" : "Mark done"}: ${item.title}`}>{item.is_done && <Icon name="check" size={14} />}</button><small className="task-completion-label">{item.is_done ? "Mark undone" : "Mark done"}</small></div>
+        <span className="task-title">{item.title}{item.due_date && <small className={`task-due${overdue ? " overdue-due" : ""}`}>{overdue ? "Overdue · " : ""}{item.due_date}</small>}</span>
+        {editable && <button className="task-drag-handle" draggable={taskFilter === "all"} aria-label={`Drag to reorder ${item.title}`} onDragStart={(event) => { event.dataTransfer.setData("text/plain", String(item.id)); event.dataTransfer.effectAllowed = "move"; }}><Icon name="grip" size={15} /></button>}
+        <button className="task-edit" aria-label={`Edit ${item.title}`} onClick={() => onEditItem(item)}><Icon name="edit" size={15} /></button>
+        {editable && <button className="task-delete" aria-label={`Delete ${item.title}`} onClick={() => onDeleteItem(item)}><Icon name="close" size={15} /></button>}
+      </li>;
+    }) : <li className="no-tasks">{taskFilter === "open" ? "No open tasks" : taskFilter === "done" ? "No completed tasks" : "No tasks in this view"}</li>}</ul>
     {editable && <button className="add-task-link" onClick={onAdd}><Icon name="plus" size={16} /> Add a task</button>}
   </article>;
 }

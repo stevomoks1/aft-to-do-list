@@ -5,7 +5,7 @@ from typing import Optional
 from fastapi import Depends, FastAPI, HTTPException, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, EmailStr, field_validator
-from sqlalchemy import func
+from sqlalchemy import func, inspect, text
 from sqlalchemy.orm import Session
 
 from auth import (
@@ -24,6 +24,9 @@ from email_service import (
 from models import EmailVerificationToken, TodoItem, TodoList, User
 
 Base.metadata.create_all(bind=engine)
+if "position" not in {column["name"] for column in inspect(engine).get_columns("todo_items")}:
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE todo_items ADD COLUMN position INTEGER NOT NULL DEFAULT 0"))
 
 app = FastAPI(title="TaskFlow To-Do API")
 
@@ -166,6 +169,10 @@ class ItemUpdateRequest(BaseModel):
         if not cleaned:
             raise ValueError("Task title cannot be empty")
         return cleaned
+
+
+class ItemReorderRequest(BaseModel):
+    item_ids: list[int]
 
 
 class ItemResponse(BaseModel):
@@ -426,7 +433,41 @@ def get_items(
         query = query.filter(TodoItem.is_done.is_(False))
     elif filter_status == "completed":
         query = query.filter(TodoItem.is_done.is_(True))
-    return query.order_by(TodoItem.created_at.asc()).all()
+    return query.order_by(TodoItem.position.asc(), TodoItem.created_at.asc(), TodoItem.id.asc()).all()
+
+
+@app.put("/lists/{list_id}/items/order", response_model=list[ItemResponse])
+def reorder_items(
+    list_id: int,
+    payload: ItemReorderRequest,
+    current_user: User = Depends(get_current_verified_user),
+    db: Session = Depends(get_db),
+):
+    todo_list = get_user_list_or_404(db, list_id, current_user.id)
+    items = db.query(TodoItem).filter(TodoItem.list_id == todo_list.id).all()
+    items_by_id = {item.id: item for item in items}
+    if len(payload.item_ids) != len(items) or set(payload.item_ids) != set(items_by_id):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Provide each list item exactly once")
+
+    for position, item_id in enumerate(payload.item_ids):
+        items_by_id[item_id].position = position
+    db.commit()
+    return [items_by_id[item_id] for item_id in payload.item_ids]
+
+
+@app.delete("/lists/{list_id}/items/completed", status_code=status.HTTP_204_NO_CONTENT)
+def clear_completed_items(
+    list_id: int,
+    current_user: User = Depends(get_current_verified_user),
+    db: Session = Depends(get_db),
+):
+    todo_list = get_user_list_or_404(db, list_id, current_user.id)
+    db.query(TodoItem).filter(
+        TodoItem.list_id == todo_list.id,
+        TodoItem.is_done.is_(True),
+    ).delete(synchronize_session=False)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.post("/lists/{list_id}/items", response_model=ItemResponse, status_code=status.HTTP_201_CREATED)
@@ -437,10 +478,12 @@ def create_item(
     db: Session = Depends(get_db),
 ):
     todo_list = get_user_list_or_404(db, list_id, current_user.id)
+    last_position = db.query(func.max(TodoItem.position)).filter(TodoItem.list_id == todo_list.id).scalar()
     item = TodoItem(
         title=payload.title,
         due_date=payload.due_date,
         is_done=False,
+        position=(last_position if last_position is not None else -1) + 1,
         list_id=todo_list.id,
     )
     db.add(item)
