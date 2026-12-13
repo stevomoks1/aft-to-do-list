@@ -1,0 +1,24 @@
+﻿# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+*.egg-info/
+
+# Node & Vite
+node_modules/
+dist/
+.vite/
+
+# OS & editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

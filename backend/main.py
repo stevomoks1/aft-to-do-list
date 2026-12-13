@@ -1,0 +1,497 @@
+﻿import os
+from datetime import date, datetime, timezone
+from typing import Optional
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Response, status
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, ConfigDict, EmailStr, field_validator
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from auth import (
+    create_access_token,
+    get_current_user,
+    get_current_verified_user,
+    hash_password,
+    verify_password,
+)
+from database import Base, engine, get_db
+from email_service import (
+    create_verification_token,
+    hash_verification_token,
+    send_verification_email,
+)
+from models import EmailVerificationToken, TodoItem, TodoList, User
+
+Base.metadata.create_all(bind=engine)
+
+app = FastAPI(title="TaskFlow To-Do API")
+
+allowed_origins = [
+    origin.strip()
+    for origin in os.getenv(
+        "ALLOWED_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000",
+    ).split(",")
+    if origin.strip()
+]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=allowed_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class RegisterRequest(BaseModel):
+    full_name: str
+    email: EmailStr
+    password: str
+
+    @field_validator("full_name")
+    @classmethod
+    def validate_full_name(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Full name is required")
+        return cleaned
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, v: str) -> str:
+        if len(v) < 6:
+            raise ValueError("Password must be at least 6 characters")
+        return v
+
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class UserResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    full_name: str
+    email: str
+    is_verified: bool
+    created_at: datetime
+
+
+class AuthResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserResponse
+
+
+class RegisterResponse(BaseModel):
+    message: str
+    email: EmailStr
+
+
+class VerifyEmailResponse(BaseModel):
+    message: str
+    email: str
+    is_verified: bool
+
+
+class ResendVerificationRequest(BaseModel):
+    email: EmailStr
+
+
+class ResendVerificationResponse(BaseModel):
+    message: str
+
+
+class ListCreateRequest(BaseModel):
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("List name cannot be empty")
+        return cleaned
+
+
+class ListUpdateRequest(BaseModel):
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("List name cannot be empty")
+        return cleaned
+
+
+class ListResponse(BaseModel):
+    id: int
+    name: str
+    open_count: int
+    total_count: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class ItemCreateRequest(BaseModel):
+    title: str
+    due_date: Optional[date] = None
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Task title cannot be empty")
+        return cleaned
+
+
+class ItemUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    is_done: Optional[bool] = None
+    due_date: Optional[date] = None
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Task title cannot be empty")
+        return cleaned
+
+
+class ItemResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    title: str
+    is_done: bool
+    due_date: Optional[date]
+    list_id: int
+    created_at: datetime
+
+
+def get_user_list_or_404(db: Session, list_id: int, user_id: int) -> TodoList:
+    todo_list = (
+        db.query(TodoList)
+        .filter(TodoList.id == list_id, TodoList.owner_id == user_id)
+        .first()
+    )
+    if not todo_list:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="List not found")
+    return todo_list
+
+
+def serialize_list(todo_list: TodoList, db: Session) -> ListResponse:
+    total_count = db.query(func.count(TodoItem.id)).filter(TodoItem.list_id == todo_list.id).scalar() or 0
+    open_count = (
+        db.query(func.count(TodoItem.id))
+        .filter(TodoItem.list_id == todo_list.id, TodoItem.is_done.is_(False))
+        .scalar()
+        or 0
+    )
+    return ListResponse(
+        id=todo_list.id,
+        name=todo_list.name,
+        open_count=open_count,
+        total_count=total_count,
+        created_at=todo_list.created_at,
+        updated_at=todo_list.updated_at,
+    )
+
+
+def issue_verification_token(db: Session, user_id: int) -> str:
+    raw_token, token_hash, expires_at = create_verification_token()
+    token_row = EmailVerificationToken(
+        user_id=user_id,
+        token_hash=token_hash,
+        expires_at=expires_at,
+    )
+    db.add(token_row)
+    db.commit()
+    return raw_token
+
+
+@app.post("/auth/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED)
+async def register(payload: RegisterRequest, db: Session = Depends(get_db)):
+    normalized_email = payload.email.strip().lower()
+    existing = db.query(User).filter(User.email == normalized_email).first()
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="An account with this email already exists",
+        )
+
+    user = User(
+        full_name=payload.full_name,
+        email=normalized_email,
+        password_hash=hash_password(payload.password),
+        is_verified=False,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+
+    raw_token = issue_verification_token(db, user.id)
+    try:
+        await send_verification_email(user.email, user.full_name, raw_token)
+    except Exception as exc:
+        print(f"[Brevo error] Failed to send verification email to {user.email}: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Could not send verification email. Please try requesting another email.",
+        ) from exc
+
+    return RegisterResponse(
+        message="Verification email sent",
+        email=user.email,
+    )
+
+
+@app.get("/auth/verify-email", response_model=VerifyEmailResponse)
+def verify_email(token: str = Query(..., min_length=10), db: Session = Depends(get_db)):
+    token_hash = hash_verification_token(token)
+    now = datetime.now(timezone.utc)
+
+    token_row = (
+        db.query(EmailVerificationToken)
+        .filter(EmailVerificationToken.token_hash == token_hash)
+        .first()
+    )
+    if not token_row:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired verification token",
+        )
+
+    user = db.query(User).filter(User.id == token_row.user_id).first()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+    if user.is_verified:
+        return VerifyEmailResponse(
+            message="Email is already verified. Please proceed to log in.",
+            email=user.email,
+            is_verified=True,
+        )
+
+    expires_at = token_row.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if token_row.used_at is not None or expires_at <= now:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired verification token",
+        )
+
+    token_row.used_at = now
+    user.is_verified = True
+    db.commit()
+
+    return VerifyEmailResponse(
+        message="Email successfully verified. Please proceed to log in.",
+        email=user.email,
+        is_verified=True,
+    )
+
+
+@app.post("/auth/resend-verification", response_model=ResendVerificationResponse)
+async def resend_verification(
+    payload: ResendVerificationRequest,
+    db: Session = Depends(get_db),
+):
+    normalized_email = payload.email.strip().lower()
+    user = db.query(User).filter(User.email == normalized_email).first()
+    if user and not user.is_verified:
+        raw_token = issue_verification_token(db, user.id)
+        try:
+            await send_verification_email(user.email, user.full_name, raw_token)
+        except Exception as exc:
+            print(f"[Brevo error] Failed to resend verification email to {user.email}: {exc}")
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Could not send verification email. Please try again later.",
+            ) from exc
+
+    return ResendVerificationResponse(
+        message="If an unverified account exists for this email, a verification email has been sent.",
+    )
+
+
+@app.post("/auth/login", response_model=AuthResponse)
+def login(payload: LoginRequest, response: Response, db: Session = Depends(get_db)):
+    normalized_email = payload.email.strip().lower()
+    user = db.query(User).filter(User.email == normalized_email).first()
+    if not user or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password",
+        )
+
+    if not user.is_verified:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Email not verified",
+        )
+
+    token = create_access_token(user.id)
+    response.set_cookie(
+        key="access_token",
+        value=token,
+        httponly=True,
+        samesite="lax",
+    )
+    return AuthResponse(access_token=token, user=UserResponse.model_validate(user))
+
+
+@app.post("/auth/logout")
+def logout(response: Response):
+    response.delete_cookie(key="access_token")
+    return {"message": "Logged out"}
+
+
+@app.get("/auth/me", response_model=UserResponse)
+def me(current_user: User = Depends(get_current_user)):
+    return UserResponse.model_validate(current_user)
+
+
+@app.get("/lists", response_model=list[ListResponse])
+def get_lists(current_user: User = Depends(get_current_verified_user), db: Session = Depends(get_db)):
+    lists = (
+        db.query(TodoList)
+        .filter(TodoList.owner_id == current_user.id)
+        .order_by(TodoList.created_at.asc())
+        .all()
+    )
+    return [serialize_list(todo_list, db) for todo_list in lists]
+
+
+@app.post("/lists", response_model=ListResponse, status_code=status.HTTP_201_CREATED)
+def create_list(
+    payload: ListCreateRequest,
+    current_user: User = Depends(get_current_verified_user),
+    db: Session = Depends(get_db),
+):
+    todo_list = TodoList(name=payload.name, owner_id=current_user.id)
+    db.add(todo_list)
+    db.commit()
+    db.refresh(todo_list)
+    return serialize_list(todo_list, db)
+
+
+@app.patch("/lists/{list_id}", response_model=ListResponse)
+def rename_list(
+    list_id: int,
+    payload: ListUpdateRequest,
+    current_user: User = Depends(get_current_verified_user),
+    db: Session = Depends(get_db),
+):
+    todo_list = get_user_list_or_404(db, list_id, current_user.id)
+    todo_list.name = payload.name
+    db.commit()
+    db.refresh(todo_list)
+    return serialize_list(todo_list, db)
+
+
+@app.delete("/lists/{list_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_list(
+    list_id: int,
+    current_user: User = Depends(get_current_verified_user),
+    db: Session = Depends(get_db),
+):
+    todo_list = get_user_list_or_404(db, list_id, current_user.id)
+    db.delete(todo_list)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.get("/lists/{list_id}/items", response_model=list[ItemResponse])
+def get_items(
+    list_id: int,
+    filter_status: Optional[str] = None,
+    current_user: User = Depends(get_current_verified_user),
+    db: Session = Depends(get_db),
+):
+    todo_list = get_user_list_or_404(db, list_id, current_user.id)
+    query = db.query(TodoItem).filter(TodoItem.list_id == todo_list.id)
+    if filter_status == "open":
+        query = query.filter(TodoItem.is_done.is_(False))
+    elif filter_status == "completed":
+        query = query.filter(TodoItem.is_done.is_(True))
+    return query.order_by(TodoItem.created_at.asc()).all()
+
+
+@app.post("/lists/{list_id}/items", response_model=ItemResponse, status_code=status.HTTP_201_CREATED)
+def create_item(
+    list_id: int,
+    payload: ItemCreateRequest,
+    current_user: User = Depends(get_current_verified_user),
+    db: Session = Depends(get_db),
+):
+    todo_list = get_user_list_or_404(db, list_id, current_user.id)
+    item = TodoItem(
+        title=payload.title,
+        due_date=payload.due_date,
+        is_done=False,
+        list_id=todo_list.id,
+    )
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    return item
+
+
+@app.patch("/items/{item_id}", response_model=ItemResponse)
+def update_item(
+    item_id: int,
+    payload: ItemUpdateRequest,
+    current_user: User = Depends(get_current_verified_user),
+    db: Session = Depends(get_db),
+):
+    item = (
+        db.query(TodoItem)
+        .join(TodoList, TodoItem.list_id == TodoList.id)
+        .filter(TodoItem.id == item_id, TodoList.owner_id == current_user.id)
+        .first()
+    )
+    if not item:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task item not found")
+
+    if payload.title is not None:
+        item.title = payload.title
+    if payload.is_done is not None:
+        item.is_done = payload.is_done
+    if payload.due_date is not None:
+        item.due_date = payload.due_date
+
+    db.commit()
+    db.refresh(item)
+    return item
+
+
+@app.delete("/items/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_item(
+    item_id: int,
+    current_user: User = Depends(get_current_verified_user),
+    db: Session = Depends(get_db),
+):
+    item = (
+        db.query(TodoItem)
+        .join(TodoList, TodoItem.list_id == TodoList.id)
+        .filter(TodoItem.id == item_id, TodoList.owner_id == current_user.id)
+        .first()
+    )
+    if not item:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task item not found")
+
+    db.delete(item)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
