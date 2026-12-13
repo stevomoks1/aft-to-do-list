@@ -17,11 +17,13 @@ from auth import (
 )
 from database import Base, engine, get_db
 from email_service import (
+    create_password_reset_token,
     create_verification_token,
     hash_verification_token,
+    send_password_reset_email,
     send_verification_email,
 )
-from models import EmailVerificationToken, TodoItem, TodoList, User
+from models import EmailVerificationToken, PasswordResetToken, TodoItem, TodoList, User
 
 Base.metadata.create_all(bind=engine)
 if "position" not in {column["name"] for column in inspect(engine).get_columns("todo_items")}:
@@ -106,6 +108,34 @@ class ResendVerificationRequest(BaseModel):
 
 
 class ResendVerificationResponse(BaseModel):
+    message: str
+
+
+class PasswordResetRequest(BaseModel):
+    email: EmailStr
+
+
+class PasswordResetConfirmRequest(BaseModel):
+    token: str
+    new_password: str
+
+    @field_validator("new_password")
+    @classmethod
+    def validate_new_password(cls, value: str) -> str:
+        if len(value) < 8:
+            raise ValueError("Password must be at least 8 characters long")
+        if not any(char.isupper() for char in value):
+            raise ValueError("Password must include an uppercase letter")
+        if not any(char.islower() for char in value):
+            raise ValueError("Password must include a lowercase letter")
+        if not any(char.isdigit() for char in value):
+            raise ValueError("Password must include a number")
+        if not any(not char.isalnum() and not char.isspace() for char in value):
+            raise ValueError("Password must include a special character")
+        return value
+
+
+class PasswordResetResponse(BaseModel):
     message: str
 
 
@@ -227,6 +257,18 @@ def issue_verification_token(db: Session, user_id: int) -> str:
     return raw_token
 
 
+def issue_password_reset_token(db: Session, user_id: int) -> str:
+    raw_token, token_hash, expires_at = create_password_reset_token()
+    now = datetime.now(timezone.utc)
+    db.query(PasswordResetToken).filter(
+        PasswordResetToken.user_id == user_id,
+        PasswordResetToken.used_at.is_(None),
+    ).update({PasswordResetToken.used_at: now}, synchronize_session=False)
+    db.add(PasswordResetToken(user_id=user_id, token_hash=token_hash, expires_at=expires_at))
+    db.commit()
+    return raw_token
+
+
 @app.post("/auth/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED)
 async def register(payload: RegisterRequest, db: Session = Depends(get_db)):
     normalized_email = payload.email.strip().lower()
@@ -331,6 +373,61 @@ async def resend_verification(
     return ResendVerificationResponse(
         message="If an unverified account exists for this email, a verification email has been sent.",
     )
+
+
+@app.post("/auth/password-reset/request", response_model=PasswordResetResponse)
+async def request_password_reset(payload: PasswordResetRequest, db: Session = Depends(get_db)):
+    normalized_email = payload.email.strip().lower()
+    user = db.query(User).filter(User.email == normalized_email).first()
+    if user:
+        try:
+            if user.is_verified:
+                raw_token = issue_password_reset_token(db, user.id)
+                await send_password_reset_email(user.email, user.full_name, raw_token)
+            else:
+                raw_token = issue_verification_token(db, user.id)
+                await send_verification_email(user.email, user.full_name, raw_token)
+        except Exception as exc:
+            print(f"[Brevo error] Could not send account email: {exc}")
+
+    return PasswordResetResponse(
+        message=(
+            "If an account exists for this email, instructions have been sent. "
+            "Unverified accounts receive an email verification link instead."
+        ),
+    )
+
+
+@app.post("/auth/password-reset/confirm", response_model=PasswordResetResponse)
+def confirm_password_reset(payload: PasswordResetConfirmRequest, db: Session = Depends(get_db)):
+    now = datetime.now(timezone.utc)
+    token_row = (
+        db.query(PasswordResetToken)
+        .filter(PasswordResetToken.token_hash == hash_verification_token(payload.token))
+        .first()
+    )
+    if not token_row:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired reset link")
+
+    expires_at = token_row.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if token_row.used_at is not None or expires_at <= now:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired reset link")
+
+    user = db.query(User).filter(User.id == token_row.user_id).first()
+    if not user or not user.is_verified:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired reset link")
+
+    token_row.used_at = now
+    user.password_hash = hash_password(payload.new_password)
+    db.query(PasswordResetToken).filter(
+        PasswordResetToken.user_id == user.id,
+        PasswordResetToken.id != token_row.id,
+        PasswordResetToken.used_at.is_(None),
+    ).update({PasswordResetToken.used_at: now}, synchronize_session=False)
+    db.commit()
+    return PasswordResetResponse(message="Password reset successfully. You can now sign in.")
 
 
 @app.post("/auth/login", response_model=AuthResponse)

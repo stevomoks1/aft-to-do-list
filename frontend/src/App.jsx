@@ -152,10 +152,108 @@ function AuthPage({ mode, onNavigate, onAuthenticated, onVerificationRequired })
             </div>
           </div>}
           <button className="button button-primary auth-submit" disabled={busy}>{busy ? "Please wait…" : <><Icon name="logout" size={18} /> {isRegister ? "Create account" : "Log in"}</>}</button>
+          {!isRegister && <button type="button" className="forgot-password-link" onClick={() => onNavigate("forgot-password")}>Forgot password?</button>}
         </form>
         <p className="auth-switch">{isRegister ? "Already have an account?" : "No account?"}{" "}
           <button onClick={() => onNavigate(isRegister ? "login" : "register")}>{isRegister ? "Sign in" : "Sign up"}</button>
         </p>
+      </section>
+    </main>
+  );
+}
+
+function ForgotPasswordPage({ onNavigate }) {
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [sentEmail, setSentEmail] = useState("");
+  const [error, setError] = useState("");
+
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true);
+    setSentEmail("");
+    setError("");
+    try {
+      await apiRequest("/auth/password-reset/request", {
+        method: "POST",
+        body: JSON.stringify({ email }),
+      });
+      setSentEmail(email.trim());
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="auth-page scenic">
+      <button className="auth-back" onClick={() => onNavigate("login")} aria-label="Back to login">← <span>Sign in</span></button>
+      <section className="auth-card">
+        <Brand />
+        <p className="auth-subtitle">We’ll help you get back into your account.</p>
+        <h1>Reset your password</h1>
+        {sentEmail && <p className="inbox-message" role="status">If an account is registered with <strong>{sentEmail}</strong>, password reset instructions have been sent. <strong>Check your email.</strong> Unverified accounts receive a verification link instead.</p>}
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <form onSubmit={submit}>
+          <label>Email<input type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" /></label>
+          <button className="button button-primary auth-submit" disabled={busy}>{busy ? "Sending…" : "Send instructions"}</button>
+        </form>
+        <p className="auth-switch"><button onClick={() => onNavigate("login")}>Back to sign in</button></p>
+      </section>
+    </main>
+  );
+}
+
+function ResetPasswordPage({ token, onNavigate }) {
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+
+  async function submit(event) {
+    event.preventDefault();
+    setError("");
+    const passwordError = getPasswordError(password);
+    if (passwordError) {
+      setError(passwordError);
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError("Passwords do not match.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await apiRequest("/auth/password-reset/confirm", {
+        method: "POST",
+        body: JSON.stringify({ token, new_password: password }),
+      });
+      setMessage(result.message);
+      window.history.replaceState({}, "", window.location.pathname);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="auth-page scenic">
+      <section className="auth-card">
+        <Brand />
+        <p className="auth-subtitle">Choose a new password for your account.</p>
+        <h1>Set a new password</h1>
+        {message ? <><p className="inbox-message" role="status">{message}</p><button className="button button-primary auth-submit" onClick={() => onNavigate("login")}>Continue to sign in</button></> : <>
+          {error && <div className="form-error" role="alert">{error}</div>}
+          <form onSubmit={submit}>
+            <label>New password<input type="password" autoComplete="new-password" required minLength={8} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+            <small className="password-hint">At least 8 characters, with uppercase and lowercase letters, a number, and a special character.</small>
+            <label>Confirm new password<input type="password" autoComplete="new-password" required minLength={8} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></label>
+            <button className="button button-primary auth-submit" disabled={busy}>{busy ? "Saving…" : "Update password"}</button>
+          </form>
+        </>}
       </section>
     </main>
   );
@@ -512,7 +610,8 @@ function ListCard({ list, onAdd, onToggle, onEditItem, onRename, onDelete, onDel
 
 export default function App() {
   const verifyToken = useMemo(() => new URLSearchParams(window.location.search).get("token"), []);
-  const [page, setPage] = useState(verifyToken ? "verify" : "login");
+  const passwordResetToken = useMemo(() => new URLSearchParams(window.location.search).get("reset_token"), []);
+  const [page, setPage] = useState(passwordResetToken ? "password-reset" : verifyToken ? "verify" : "login");
   const [token, setToken] = useState(() => localStorage.getItem("taskflow_token"));
   const [user, setUser] = useState(null);
   const [verificationEmail, setVerificationEmail] = useState("");
@@ -530,8 +629,8 @@ export default function App() {
           localStorage.removeItem("taskflow_token");
           setToken(null);
           setVerificationEmail(profile.email);
-          if (!verifyToken) setPage("check-inbox");
-        } else if (!verifyToken) {
+          if (!verifyToken && !passwordResetToken) setPage("check-inbox");
+        } else if (!verifyToken && !passwordResetToken) {
           setPage("dashboard");
         }
       })
@@ -539,10 +638,10 @@ export default function App() {
         localStorage.removeItem("taskflow_token");
         setToken(null);
         setUser(null);
-        setPage("login");
+          if (!verifyToken && !passwordResetToken) setPage("login");
       })
       .finally(() => setCheckingAuth(false));
-  }, [token, verifyToken]);
+        }, [token, verifyToken, passwordResetToken]);
 
   function handleAuthenticated(result) {
     localStorage.setItem("taskflow_token", result.access_token);
@@ -571,7 +670,9 @@ export default function App() {
   }
 
   if (checkingAuth) return <main className="loading-screen scenic"><span className="loading-spinner" />Loading TaskFlow…</main>;
+  if (page === "password-reset") return <ResetPasswordPage token={passwordResetToken || ""} onNavigate={setPage} />;
   if (page === "verify") return <VerifyPage token={verifyToken} onNavigate={setPage} />;
+  if (page === "forgot-password") return <ForgotPasswordPage onNavigate={setPage} />;
   if (page === "check-inbox") {
     return <CheckInbox email={verificationEmail || user?.email || ""} onNavigate={setPage} onLogout={user && !user.is_verified ? logout : undefined} />;
   }

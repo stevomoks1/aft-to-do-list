@@ -74,6 +74,7 @@ a { color: inherit; }
 .password-field input { padding-right: 68px; }
 .password-toggle { position: absolute; top: 50%; right: 12px; transform: translateY(-50%); padding: 6px; border: 0; background: transparent; color: #d7eaff; font-size: 12px; font-weight: 700; }
 .password-hint { color: rgba(255,255,255,.75); font-size: 11px; font-weight: 400; line-height: 1.45; }
+.forgot-password-link { align-self: flex-end; margin-top: -10px; padding: 0; border: 0; background: transparent; color: #c1e0ff; font-size: 12px; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 .inbox-copy { margin: 0 0 18px; color: rgba(255,255,255,.82); font-size: 14px; line-height: 1.6; }
 .inbox-copy strong { color: #fff; overflow-wrap: anywhere; }
 .inbox-message { margin: 0 0 14px; color: #d7ffe2; font-size: 13px; line-height: 1.5; }
