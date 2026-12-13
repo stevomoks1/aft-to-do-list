@@ -166,12 +166,15 @@ function ForgotPasswordPage({ onNavigate }) {
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
   const [sentEmail, setSentEmail] = useState("");
+  const [resending, setResending] = useState(false);
+  const [resendNotice, setResendNotice] = useState("");
   const [error, setError] = useState("");
 
   async function submit(event) {
     event.preventDefault();
     setBusy(true);
     setSentEmail("");
+    setResendNotice("");
     setError("");
     try {
       await apiRequest("/auth/password-reset/request", {
@@ -186,20 +189,44 @@ function ForgotPasswordPage({ onNavigate }) {
     }
   }
 
+  async function resend() {
+    setResending(true);
+    setResendNotice("");
+    setError("");
+    try {
+      await apiRequest("/auth/password-reset/request", {
+        method: "POST",
+        body: JSON.stringify({ email: sentEmail }),
+      });
+      setResendNotice("If an account exists, the instructions have been sent again.");
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setResending(false);
+    }
+  }
+
   return (
     <main className="auth-page scenic">
-      <button className="auth-back" onClick={() => onNavigate("login")} aria-label="Back to login">← <span>Sign in</span></button>
       <section className="auth-card">
         <Brand />
-        <p className="auth-subtitle">We’ll help you get back into your account.</p>
-        <h1>Reset your password</h1>
-        {sentEmail && <p className="inbox-message" role="status">If an account is registered with <strong>{sentEmail}</strong>, password reset instructions have been sent. <strong>Check your email.</strong> Unverified accounts receive a verification link instead.</p>}
-        {error && <div className="form-error" role="alert">{error}</div>}
-        <form onSubmit={submit}>
-          <label>Email<input type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" /></label>
-          <button className="button button-primary auth-submit" disabled={busy}>{busy ? "Sending…" : "Send instructions"}</button>
-        </form>
-        <p className="auth-switch"><button onClick={() => onNavigate("login")}>Back to sign in</button></p>
+        {sentEmail ? <>
+          <h1>Check your email</h1>
+          <p className="inbox-copy">If an account exists for <strong>{sentEmail}</strong>, we’ve sent instructions on how to reset your password. Please check your inbox and spam folder.</p>
+          {error && <div className="form-error" role="alert">{error}</div>}
+          {resendNotice && <p className="inbox-message" role="status">{resendNotice}</p>}
+          <button className="button button-primary auth-submit" onClick={() => onNavigate("login")}>Back to sign in</button>
+          <p className="auth-switch">Didn’t receive the email? <button disabled={resending} onClick={resend}>{resending ? "Sending…" : "Click to resend"}</button></p>
+        </> : <>
+          <p className="auth-subtitle">Enter the email address associated with your TaskFlow account and we’ll send you a link to reset your password.</p>
+          <h1>Reset your password</h1>
+          {error && <div className="form-error" role="alert">{error}</div>}
+          <form onSubmit={submit}>
+            <label>Email address<input type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" /></label>
+            <button className="button button-primary auth-submit" disabled={busy}>{busy ? "Sending…" : "Send reset link"}</button>
+          </form>
+          <p className="auth-switch"><button onClick={() => onNavigate("login")}>Back to sign in</button></p>
+        </>}
       </section>
     </main>
   );
