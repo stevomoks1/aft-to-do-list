@@ -126,7 +126,7 @@ function AuthPage({ mode, onNavigate, onAuthenticated, onVerificationRequired })
 
   return (
     <main className="auth-page scenic">
-      <button className="auth-back" onClick={() => onNavigate("home")} aria-label="Back to home">← <span>Home</span></button>
+      <button className="auth-back" onClick={() => onNavigate("login")} aria-label="Back to login">← <span>Sign in</span></button>
       <section className="auth-card">
         <Brand />
         <p className="auth-subtitle">Organise your day, beautifully.</p>
@@ -315,6 +315,31 @@ function Dashboard({ token, user, onLogout }) {
     }
   }
 
+  async function editItem(item) {
+    const promptedTitle = window.prompt("Edit task", item.title);
+    if (promptedTitle === null) return;
+    const title = promptedTitle.trim();
+    if (!title) {
+      setError("Task text cannot be empty.");
+      return;
+    }
+    if (title === item.title) return;
+    setError("");
+    try {
+      const updated = await apiRequest(`/items/${item.id}`, {
+        token,
+        method: "PATCH",
+        body: JSON.stringify({ title }),
+      });
+      setLists((current) => current.map((list) => ({
+        ...list,
+        items: list.items.map((entry) => entry.id === item.id ? updated : entry),
+      })));
+    } catch (requestError) {
+      setError(requestError.message);
+    }
+  }
+
   async function renameList(list) {
     const name = window.prompt("Rename this list", list.name)?.trim();
     if (!name || name === list.name) return;
@@ -400,7 +425,7 @@ function Dashboard({ token, user, onLogout }) {
                 <StatCard icon="check" value={`${progress}%`} label="Today's progress" color="pink" />
               </section>}
               <div className="list-heading"><h2>{viewTitle}</h2>{activeView === "lists" && <button className="round-button add-list-button" aria-label="Create a list" onClick={() => { setInput(""); setModal({ type: "list" }); }}><Icon name="plus" size={22} /></button>}</div>
-              {loading ? <div className="empty-state">Loading your lists…</div> : visibleLists.length ? <div className="lists-grid">{visibleLists.map((list) => <ListCard key={list.id} list={list} onAdd={() => { setInput(""); setDueDate(""); setModal({ type: "task", listId: list.id, listName: list.name }); }} onToggle={toggleItem} onRename={() => renameList(list)} onDelete={() => deleteList(list)} onDeleteItem={deleteItem} editable={activeView === "lists"} />)}</div> : <div className="empty-state"><div className="empty-icon"><Icon name={activeView === "lists" ? "lists" : "done"} size={25} /></div><h3>{activeView === "lists" ? "Your first list starts here" : "Nothing to see here yet"}</h3><p>{activeView === "lists" ? "Create a list and gather all your next steps in one place." : "Tasks matching this view will show up here."}</p>{activeView === "lists" && <button className="button button-primary" onClick={() => { setInput(""); setModal({ type: "list" }); }}><Icon name="plus" size={18} /> Create your first list</button>}</div>}
+              {loading ? <div className="empty-state">Loading your lists…</div> : visibleLists.length ? <div className="lists-grid">{visibleLists.map((list) => <ListCard key={list.id} list={list} onAdd={() => { setInput(""); setDueDate(""); setModal({ type: "task", listId: list.id, listName: list.name }); }} onToggle={toggleItem} onEditItem={editItem} onRename={() => renameList(list)} onDelete={() => deleteList(list)} onDeleteItem={deleteItem} editable={activeView === "lists"} />)}</div> : <div className="empty-state"><div className="empty-icon"><Icon name={activeView === "lists" ? "lists" : "done"} size={25} /></div><h3>{activeView === "lists" ? "Your first list starts here" : "Nothing to see here yet"}</h3><p>{activeView === "lists" ? "Create a list and gather all your next steps in one place." : "Tasks matching this view will show up here."}</p>{activeView === "lists" && <button className="button button-primary" onClick={() => { setInput(""); setModal({ type: "list" }); }}><Icon name="plus" size={18} /> Create your first list</button>}</div>}
             </>
           )}
         </div>
@@ -416,21 +441,22 @@ function StatCard({ icon, value, label, color }) {
   return <article className="stat-card"><span className={`stat-icon ${color}`}><Icon name={icon} size={21} /></span><div><strong>{value}</strong><span>{label}</span></div></article>;
 }
 
-function ListCard({ list, onAdd, onToggle, onRename, onDelete, onDeleteItem, editable }) {
+function ListCard({ list, onAdd, onToggle, onEditItem, onRename, onDelete, onDeleteItem, editable }) {
   const done = list.visibleItems.filter((item) => item.is_done).length;
   const total = list.visibleItems.length;
+  const openCount = list.items.filter((item) => !item.is_done).length;
   const percent = total ? Math.round((done / total) * 100) : 0;
   return <article className="list-card">
     <div className="list-card-heading"><h3><span className="list-icon"><Icon name="lists" size={17} /></span>{list.name}</h3>{editable && <div className="list-actions"><button className="icon-button" aria-label={`Rename ${list.name}`} onClick={onRename}><Icon name="edit" size={16} /></button><button className="icon-button" aria-label={`Delete ${list.name}`} onClick={onDelete}><Icon name="trash" size={16} /></button></div>}</div>
-    <div className="progress-info"><span>{done} of {total} done</span><span>{percent}%</span></div><div className="progress-track"><span style={{ width: `${percent}%` }} /></div>
-    <ul className="task-list">{list.visibleItems.length ? list.visibleItems.map((item) => <li key={item.id} className={item.is_done ? "task-done" : ""}><button className={`task-check ${item.is_done ? "checked" : ""}`} onClick={() => onToggle(item)} aria-label={`${item.is_done ? "Mark incomplete" : "Complete"}: ${item.title}`}>{item.is_done && <Icon name="check" size={14} />}</button><span className="task-title">{item.title}{item.due_date && <small className="task-due">{item.due_date}</small>}</span>{editable && <button className="task-delete" aria-label={`Delete ${item.title}`} onClick={() => onDeleteItem(item)}><Icon name="close" size={15} /></button>}</li>) : <li className="no-tasks">No tasks in this view</li>}</ul>
+    <div className="progress-info"><span>{openCount} open</span><span>{percent}% done</span></div><div className="progress-track"><span style={{ width: `${percent}%` }} /></div>
+    <ul className="task-list">{list.visibleItems.length ? list.visibleItems.map((item) => <li key={item.id} className={item.is_done ? "task-done" : ""}><button className={`task-check ${item.is_done ? "checked" : ""}`} onClick={() => onToggle(item)} aria-label={`${item.is_done ? "Mark incomplete" : "Complete"}: ${item.title}`}>{item.is_done && <Icon name="check" size={14} />}</button><span className="task-title">{item.title}{item.due_date && <small className="task-due">{item.due_date}</small>}</span><button className="task-edit" aria-label={`Edit ${item.title}`} onClick={() => onEditItem(item)}><Icon name="edit" size={15} /></button>{editable && <button className="task-delete" aria-label={`Delete ${item.title}`} onClick={() => onDeleteItem(item)}><Icon name="close" size={15} /></button>}</li>) : <li className="no-tasks">No tasks in this view</li>}</ul>
     {editable && <button className="add-task-link" onClick={onAdd}><Icon name="plus" size={16} /> Add a task</button>}
   </article>;
 }
 
 export default function App() {
   const verifyToken = useMemo(() => new URLSearchParams(window.location.search).get("token"), []);
-  const [page, setPage] = useState(verifyToken ? "verify" : "home");
+  const [page, setPage] = useState(verifyToken ? "verify" : "login");
   const [token, setToken] = useState(() => localStorage.getItem("taskflow_token"));
   const [user, setUser] = useState(null);
   const [verificationEmail, setVerificationEmail] = useState("");
@@ -453,7 +479,12 @@ export default function App() {
           setPage("dashboard");
         }
       })
-      .catch(() => { localStorage.removeItem("taskflow_token"); setToken(null); })
+      .catch(() => {
+        localStorage.removeItem("taskflow_token");
+        setToken(null);
+        setUser(null);
+        setPage("login");
+      })
       .finally(() => setCheckingAuth(false));
   }, [token, verifyToken]);
 
@@ -479,7 +510,7 @@ export default function App() {
       localStorage.removeItem("taskflow_token");
       setToken(null);
       setUser(null);
-      setPage("home");
+      setPage("login");
     }
   }
 
@@ -495,5 +526,5 @@ export default function App() {
     return <CheckInbox email={user.email} onNavigate={setPage} onLogout={logout} />;
   }
   if (user && token) return <Dashboard key={user.id} token={token} user={user} onLogout={logout} />;
-  return <Landing onNavigate={setPage} />;
+  return <AuthPage mode="login" onNavigate={setPage} onAuthenticated={handleAuthenticated} onVerificationRequired={handleVerificationRequired} />;
 }
