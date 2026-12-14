@@ -1,35 +1,79 @@
 # TaskFlow
 
-TaskFlow is a personal to-do list app with email-verified accounts and per-user task data.
+TaskFlow is a to-do list app with verified accounts, task organization, and list sharing. The frontend is hosted on Vercel and the FastAPI backend is hosted on Render.
 
-## Features
+## What Was Built
 
-- Sign up, email verification, sign in, and sign out.
-- Password reset by email for verified accounts. Reset links expire after one hour and can only be used once. Unverified accounts receive a verification link instead.
+TaskFlow is a full-stack to-do list application with account verification, task organization, and list sharing.
+
+### Features
+
+- Create an account, verify your email, sign in, and reset your password.
 - Create, rename, and delete lists; create, edit, complete, reopen, and delete tasks.
-- Optional task due dates, Today and Upcoming views, overdue highlighting, and completed-task filtering.
-- Per-list All, Open, and Done filters, open-task counts, clear completed, and drag-and-drop ordering.
-- Server-side storage with list and task ownership checks.
+- Set task due dates and use Today, Upcoming, and Completed views.
+- Filter tasks by status, clear completed tasks, and reorder tasks with drag and drop.
+- Share lists with other users as viewers or editors, and manage their access.
+- Choose light or dark mode.
 
-## Stack
+## Stack and Hosting
 
-- Frontend: React 19 and Vite 6.
-- Backend: FastAPI, Pydantic, SQLAlchemy, and Uvicorn.
-- Database: PostgreSQL via Psycopg, or SQLite when configured with a SQLite `DATABASE_URL`.
-- Authentication: JWT access tokens and bcrypt password hashes.
-- Transactional email: Brevo API for verification and password-reset links.
+- **Frontend:** React 19 and Vite 6
+- **Backend:** FastAPI, Pydantic, SQLAlchemy, and Uvicorn
+- **Database:** PostgreSQL (recommended for production) or SQLite for local development
+- **Email:** Brevo API for verification and password-reset links
+- **Frontend hosting:** [Vercel](https://frontend-atf-warmup.vercel.app)
+- **Backend hosting:** Render Web Service
 
-## Hosting
+### Deployment Configuration
 
-- The frontend is configured for Vercel in `frontend/vercel.json`. The app has been seen at [frontend-atf-warmup.vercel.app](https://frontend-atf-warmup.vercel.app).
-- The backend is a separate FastAPI service. This repository does not specify its production hosting provider or URL; set the frontend and backend environment variables to match your deployment.
-- Vercel's rewrite sends frontend paths to `index.html`; API requests are made to the URL configured by `VITE_API_URL`.
+The frontend and backend are separate services. Configure the frontend to use the public Render backend URL, and configure the backend to allow requests from the deployed Vercel domain.
+
+#### Backend on Render
+
+Create a Render Web Service from this repository with:
+
+| Setting | Value |
+| --- | --- |
+| Root Directory | `backend` |
+| Build Command | `pip install -r requirements.txt` |
+| Start Command | `uvicorn main:app --host 0.0.0.0 --port $PORT` |
+
+Add a Render PostgreSQL database and set the service's `DATABASE_URL` to its connection URL. SQLite is suitable for local development, but its data can be lost when a hosted service restarts or redeploys.
+
+Set these environment variables in the Render service:
+
+| Variable | Value |
+| --- | --- |
+| `DATABASE_URL` | Render PostgreSQL connection URL |
+| `SECRET_KEY` | A strong, randomly generated secret |
+| `ALLOWED_ORIGINS` | `https://frontend-atf-warmup.vercel.app` |
+| `APP_BASE_URL` | `https://frontend-atf-warmup.vercel.app` |
+| `BREVO_API_KEY` | Brevo API key |
+| `BREVO_SENDER_EMAIL` | Verified sender address in Brevo |
+| `BREVO_SENDER_NAME` | Optional sender display name; defaults to `TaskFlow` |
+
+If you use a custom Vercel domain, include its origin in `ALLOWED_ORIGINS` as well. Separate multiple origins with commas; do not include a trailing slash.
+
+After deployment, the backend's interactive API documentation is available at `https://<your-render-service>.onrender.com/docs`.
+
+#### Frontend on Vercel
+
+Configure the Vercel project with:
+
+| Setting | Value |
+| --- | --- |
+| Root Directory | `frontend` |
+| Build Command | `npm run build` |
+| Output Directory | `dist` |
+| Environment Variable | `VITE_API_URL=https://<your-render-service>.onrender.com` |
+
+Replace the example Render URL with the public URL of your backend service. Set `VITE_API_URL` for the production environment and redeploy the frontend after changing it. The Vercel rewrite in `frontend/vercel.json` supports the app's client-side routes; API calls go directly to `VITE_API_URL`.
 
 ## Run Locally (Windows PowerShell)
 
-You need Python, Node.js/npm, and a local PostgreSQL database, or you can configure SQLite.
+You need Python, Node.js/npm, and either PostgreSQL or SQLite.
 
-### Backend
+### Start the backend
 
 From the repository root:
 
@@ -41,12 +85,12 @@ Copy-Item .env.example .env
 python -m pip install -r requirements.txt
 ```
 
-Edit `backend/.env` before starting the API:
+Edit `backend/.env`:
 
-- `DATABASE_URL` must point to a database you can access. The example uses `todo_local` on local PostgreSQL. To use a local SQLite file instead, set `DATABASE_URL=sqlite:///./todo.db`.
-- Set `SECRET_KEY` to a random secret for local use; use a strong private value in production.
-- Set `BREVO_API_KEY` and `BREVO_SENDER_EMAIL` to enable verification and password-reset emails.
-- `APP_BASE_URL` should be `http://127.0.0.1:5173` for local email links.
+- Set `DATABASE_URL` to your PostgreSQL connection URL, or use `sqlite:///./todo.db` for a local SQLite database.
+- Set `SECRET_KEY` to a random development secret.
+- Configure `BREVO_API_KEY` and `BREVO_SENDER_EMAIL` to send verification and password-reset emails.
+- Set `APP_BASE_URL=http://127.0.0.1:5173` for links back to the local frontend.
 
 Start the API from the `backend` directory:
 
@@ -54,11 +98,11 @@ Start the API from the `backend` directory:
 uvicorn main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-API documentation is available at http://127.0.0.1:8000/docs.
+The API documentation is at [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs).
 
-### Frontend
+### Start the frontend
 
-Open a second PowerShell terminal from the repository root:
+In a second PowerShell terminal, from the repository root:
 
 ```powershell
 cd frontend
@@ -67,20 +111,9 @@ npm install
 npm run dev
 ```
 
-Open http://127.0.0.1:5173. The example frontend environment points to the local API at `http://127.0.0.1:8000`.
+Open [http://127.0.0.1:5173](http://127.0.0.1:5173). The example frontend environment points to the local API at `http://127.0.0.1:8000`.
 
-## Production Configuration
+## Known Issues
 
-Configure these values in the hosting providers rather than committing secrets:
+- SQLite is intended for local development. Render's filesystem is ephemeral by default, so use PostgreSQL to retain production data across restarts and deploys.
 
-- Frontend: `VITE_API_URL` set to the deployed backend URL.
-- Backend: `DATABASE_URL`, `SECRET_KEY`, `ALLOWED_ORIGINS`, `APP_BASE_URL`, `BREVO_API_KEY`, and `BREVO_SENDER_EMAIL`.
-- `ALLOWED_ORIGINS` must include the deployed frontend origin. `APP_BASE_URL` must be the frontend URL so verification and reset links return to the deployed app.
-
-## Known Issues and Limitations
-
-- The backend hosting provider and production API URL are not specified in this repository. A deployed frontend needs `VITE_API_URL` and a matching backend CORS allowlist to work outside localhost.
-- Verification and reset emails require valid Brevo credentials. Password-reset requests intentionally return a generic response to avoid exposing whether an account exists; check backend logs and Brevo configuration if an expected email does not arrive.
-- Schema creation runs when the API starts, and the item-order column has a small startup migration. There is no full migration framework such as Alembic yet.
-- The Sharing navigation entries are placeholders; list sharing is not implemented.
-- No automated test suite is currently included in the repository.
