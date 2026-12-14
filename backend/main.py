@@ -23,7 +23,7 @@ from email_service import (
     send_password_reset_email,
     send_verification_email,
 )
-from models import EmailVerificationToken, PasswordResetToken, TodoItem, TodoList, User
+from models import EmailVerificationToken, ListShare, PasswordResetToken, TodoItem, TodoList, User
 
 Base.metadata.create_all(bind=engine)
 if "position" not in {column["name"] for column in inspect(engine).get_columns("todo_items")}:
@@ -170,6 +170,37 @@ class ListResponse(BaseModel):
     total_count: int
     created_at: datetime
     updated_at: datetime
+    role: str = "owner"
+
+
+class ShareCreateRequest(BaseModel):
+    email: EmailStr
+    role: str = "viewer"
+
+    @field_validator("role")
+    @classmethod
+    def validate_role(cls, value: str) -> str:
+        if value not in ("viewer", "editor"):
+            raise ValueError("Role must be viewer or editor")
+        return value
+
+
+class ShareUpdateRequest(BaseModel):
+    role: str
+
+    @field_validator("role")
+    @classmethod
+    def validate_role(cls, value: str) -> str:
+        if value not in ("viewer", "editor"):
+            raise ValueError("Role must be viewer or editor")
+        return value
+
+
+class ShareResponse(BaseModel):
+    id: int
+    email: str
+    full_name: str
+    role: str
 
 
 class ItemCreateRequest(BaseModel):
@@ -219,7 +250,11 @@ class ItemResponse(BaseModel):
 def get_user_list_or_404(db: Session, list_id: int, user_id: int) -> TodoList:
     todo_list = (
         db.query(TodoList)
-        .filter(TodoList.id == list_id, TodoList.owner_id == user_id)
+        .outerjoin(ListShare, ListShare.list_id == TodoList.id)
+        .filter(
+            TodoList.id == list_id,
+            (TodoList.owner_id == user_id) | (ListShare.user_id == user_id),
+        )
         .first()
     )
     if not todo_list:
@@ -227,7 +262,25 @@ def get_user_list_or_404(db: Session, list_id: int, user_id: int) -> TodoList:
     return todo_list
 
 
-def serialize_list(todo_list: TodoList, db: Session) -> ListResponse:
+def get_list_role(todo_list: TodoList, user_id: int, db: Session) -> str:
+    if todo_list.owner_id == user_id:
+        return "owner"
+    share = db.query(ListShare).filter(ListShare.list_id == todo_list.id, ListShare.user_id == user_id).first()
+    return share.role if share else ""
+
+
+def require_owner(todo_list: TodoList, user_id: int) -> None:
+    if todo_list.owner_id != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the list owner can do this")
+
+
+def require_editor(todo_list: TodoList, user_id: int, db: Session) -> None:
+    role = get_list_role(todo_list, user_id, db)
+    if role not in ("owner", "editor"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not have permission to edit this list")
+
+
+def serialize_list(todo_list: TodoList, db: Session, role: str = "owner") -> ListResponse:
     total_count = db.query(func.count(TodoItem.id)).filter(TodoItem.list_id == todo_list.id).scalar() or 0
     open_count = (
         db.query(func.count(TodoItem.id))
@@ -242,6 +295,7 @@ def serialize_list(todo_list: TodoList, db: Session) -> ListResponse:
         total_count=total_count,
         created_at=todo_list.created_at,
         updated_at=todo_list.updated_at,
+        role=role,
     )
 
 
@@ -469,13 +523,23 @@ def me(current_user: User = Depends(get_current_user)):
 
 @app.get("/lists", response_model=list[ListResponse])
 def get_lists(current_user: User = Depends(get_current_verified_user), db: Session = Depends(get_db)):
-    lists = (
-        db.query(TodoList)
-        .filter(TodoList.owner_id == current_user.id)
-        .order_by(TodoList.created_at.asc())
-        .all()
-    )
-    return [serialize_list(todo_list, db) for todo_list in lists]
+    shared_ids = [
+        share.list_id
+        for share in db.query(ListShare).filter(ListShare.user_id == current_user.id).all()
+    ]
+    query = db.query(TodoList).filter(TodoList.owner_id == current_user.id)
+    if shared_ids:
+        owned = query.all()
+        shared = db.query(TodoList).filter(TodoList.id.in_(shared_ids)).all()
+        lists = owned + [todo_list for todo_list in shared if todo_list.owner_id != current_user.id]
+        lists.sort(key=lambda todo_list: todo_list.created_at)
+    else:
+        lists = query.order_by(TodoList.created_at.asc()).all()
+
+    return [
+        serialize_list(todo_list, db, get_list_role(todo_list, current_user.id, db))
+        for todo_list in lists
+    ]
 
 
 @app.post("/lists", response_model=ListResponse, status_code=status.HTTP_201_CREATED)
@@ -502,6 +566,7 @@ def rename_list(
     todo_list.name = payload.name
     db.commit()
     db.refresh(todo_list)
+    require_owner(todo_list, current_user.id)
     return serialize_list(todo_list, db)
 
 
@@ -513,6 +578,89 @@ def delete_list(
 ):
     todo_list = get_user_list_or_404(db, list_id, current_user.id)
     db.delete(todo_list)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.get("/lists/{list_id}/shares", response_model=list[ShareResponse])
+def get_list_shares(
+    list_id: int,
+    current_user: User = Depends(get_current_verified_user),
+    db: Session = Depends(get_db),
+):
+    todo_list = get_user_list_or_404(db, list_id, current_user.id)
+    require_owner(todo_list, current_user.id)
+    shares = db.query(ListShare).filter(ListShare.list_id == list_id).all()
+    return [
+        ShareResponse(
+            id=share.id,
+            email=share.user.email,
+            full_name=share.user.full_name,
+            role=share.role,
+        )
+        for share in shares
+    ]
+
+
+@app.post("/lists/{list_id}/shares", response_model=ShareResponse, status_code=status.HTTP_201_CREATED)
+def create_list_share(
+    list_id: int,
+    payload: ShareCreateRequest,
+    current_user: User = Depends(get_current_verified_user),
+    db: Session = Depends(get_db),
+):
+    todo_list = get_user_list_or_404(db, list_id, current_user.id)
+    require_owner(todo_list, current_user.id)
+    normalized_email = payload.email.strip().lower()
+    target = db.query(User).filter(User.email == normalized_email).first()
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No TaskFlow account exists with this email")
+    if target.id == current_user.id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You cannot share a list with yourself")
+
+    existing = db.query(ListShare).filter(ListShare.list_id == list_id, ListShare.user_id == target.id).first()
+    if existing:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This person already has access to the list")
+
+    share = ListShare(list_id=list_id, user_id=target.id, role=payload.role)
+    db.add(share)
+    db.commit()
+    db.refresh(share)
+    return ShareResponse(id=share.id, email=target.email, full_name=target.full_name, role=share.role)
+
+
+@app.patch("/lists/{list_id}/shares/{share_id}", response_model=ShareResponse)
+def update_list_share(
+    list_id: int,
+    share_id: int,
+    payload: ShareUpdateRequest,
+    current_user: User = Depends(get_current_verified_user),
+    db: Session = Depends(get_db),
+):
+    todo_list = get_user_list_or_404(db, list_id, current_user.id)
+    require_owner(todo_list, current_user.id)
+    share = db.query(ListShare).filter(ListShare.id == share_id, ListShare.list_id == list_id).first()
+    if not share:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Share not found")
+    share.role = payload.role
+    db.commit()
+    db.refresh(share)
+    return ShareResponse(id=share.id, email=share.user.email, full_name=share.user.full_name, role=share.role)
+
+
+@app.delete("/lists/{list_id}/shares/{share_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_list_share(
+    list_id: int,
+    share_id: int,
+    current_user: User = Depends(get_current_verified_user),
+    db: Session = Depends(get_db),
+):
+    todo_list = get_user_list_or_404(db, list_id, current_user.id)
+    require_owner(todo_list, current_user.id)
+    share = db.query(ListShare).filter(ListShare.id == share_id, ListShare.list_id == list_id).first()
+    if not share:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Share not found")
+    db.delete(share)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -541,6 +689,7 @@ def reorder_items(
     db: Session = Depends(get_db),
 ):
     todo_list = get_user_list_or_404(db, list_id, current_user.id)
+    require_editor(todo_list, current_user.id, db)
     items = db.query(TodoItem).filter(TodoItem.list_id == todo_list.id).all()
     items_by_id = {item.id: item for item in items}
     if len(payload.item_ids) != len(items) or set(payload.item_ids) != set(items_by_id):
@@ -559,6 +708,7 @@ def clear_completed_items(
     db: Session = Depends(get_db),
 ):
     todo_list = get_user_list_or_404(db, list_id, current_user.id)
+    require_editor(todo_list, current_user.id, db)
     db.query(TodoItem).filter(
         TodoItem.list_id == todo_list.id,
         TodoItem.is_done.is_(True),
@@ -575,6 +725,7 @@ def create_item(
     db: Session = Depends(get_db),
 ):
     todo_list = get_user_list_or_404(db, list_id, current_user.id)
+    require_editor(todo_list, current_user.id, db)
     last_position = db.query(func.max(TodoItem.position)).filter(TodoItem.list_id == todo_list.id).scalar()
     item = TodoItem(
         title=payload.title,
@@ -596,14 +747,11 @@ def update_item(
     current_user: User = Depends(get_current_verified_user),
     db: Session = Depends(get_db),
 ):
-    item = (
-        db.query(TodoItem)
-        .join(TodoList, TodoItem.list_id == TodoList.id)
-        .filter(TodoItem.id == item_id, TodoList.owner_id == current_user.id)
-        .first()
-    )
+    item = db.query(TodoItem).filter(TodoItem.id == item_id).first()
     if not item:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task item not found")
+    todo_list = get_user_list_or_404(db, item.list_id, current_user.id)
+    require_editor(todo_list, current_user.id, db)
 
     if payload.title is not None:
         item.title = payload.title
@@ -623,14 +771,11 @@ def delete_item(
     current_user: User = Depends(get_current_verified_user),
     db: Session = Depends(get_db),
 ):
-    item = (
-        db.query(TodoItem)
-        .join(TodoList, TodoItem.list_id == TodoList.id)
-        .filter(TodoItem.id == item_id, TodoList.owner_id == current_user.id)
-        .first()
-    )
+    item = db.query(TodoItem).filter(TodoItem.id == item_id).first()
     if not item:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task item not found")
+    todo_list = get_user_list_or_404(db, item.list_id, current_user.id)
+    require_editor(todo_list, current_user.id, db)
 
     db.delete(item)
     db.commit()

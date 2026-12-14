@@ -1,5 +1,5 @@
 ﻿import datetime
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, func
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from database import Base
 
@@ -24,6 +24,9 @@ class User(Base):
     )
     todo_lists: Mapped[list["TodoList"]] = relationship(
         back_populates="owner", cascade="all, delete-orphan"
+    )
+    list_shares: Mapped[list["ListShare"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
     )
 
 
@@ -74,6 +77,29 @@ class TodoList(Base):
     items: Mapped[list["TodoItem"]] = relationship(
         back_populates="todo_list", cascade="all, delete-orphan"
     )
+    shares: Mapped[list["ListShare"]] = relationship(
+        back_populates="todo_list", cascade="all, delete-orphan"
+    )
+
+
+class ListShare(Base):
+    __tablename__ = "list_shares"
+    __table_args__ = (UniqueConstraint("list_id", "user_id", name="uq_list_share_user"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    list_id: Mapped[int] = mapped_column(
+        ForeignKey("todo_lists.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    role: Mapped[str] = mapped_column(String(10), nullable=False, default="viewer")
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    todo_list: Mapped["TodoList"] = relationship(back_populates="shares")
+    user: Mapped["User"] = relationship(back_populates="list_shares")
 
 
 class TodoItem(Base):

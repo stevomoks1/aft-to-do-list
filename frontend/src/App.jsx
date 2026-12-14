@@ -36,6 +36,8 @@ function Icon({ name, size = 20 }) {
     edit: <><path d="m16 4 4 4M4 20l4-.8L19 8a2.1 2.1 0 0 0-3-3L5 16l-1 4Z" /></>,
     trash: <><path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m4 4v6m6-6v6" /></>,
     bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></>,
+    moon: <><path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z" /></>,
+    sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42" /></>,
     close: <><path d="m18 6-12 12M6 6l12 12" /></>,
     arrow: <><path d="M5 12h14M13 6l6 6-6 6" /></>,
     grip: <><circle cx="9" cy="6" r="1" /><circle cx="15" cy="6" r="1" /><circle cx="9" cy="12" r="1" /><circle cx="15" cy="12" r="1" /><circle cx="9" cy="18" r="1" /><circle cx="15" cy="18" r="1" /></>,
@@ -358,7 +360,7 @@ function Modal({ title, children, onClose }) {
   );
 }
 
-function Dashboard({ token, user, onLogout }) {
+function Dashboard({ token, user, onLogout, theme, setTheme }) {
   const [lists, setLists] = useState([]);
   const [activeView, setActiveView] = useState("lists");
   const [error, setError] = useState("");
@@ -368,6 +370,10 @@ function Dashboard({ token, user, onLogout }) {
   const [dueDate, setDueDate] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [shareMembers, setShareMembers] = useState([]);
+  const [shareEmail, setShareEmail] = useState("");
+  const [shareRole, setShareRole] = useState("viewer");
+  const [shareError, setShareError] = useState("");
 
   const loadLists = useCallback(async () => {
     setError("");
@@ -513,6 +519,65 @@ function Dashboard({ token, user, onLogout }) {
     }
   }
 
+  async function openShare(list) {
+    setError("");
+    setShareError("");
+    setShareEmail("");
+    setShareRole("viewer");
+    setShareMembers([]);
+    setModal({ type: "share", listId: list.id, listName: list.name });
+    try {
+      const members = await apiRequest(`/lists/${list.id}/shares`, { token });
+      setShareMembers(members);
+    } catch (requestError) {
+      setShareError(requestError.message);
+    }
+  }
+
+  async function addShare(event) {
+    event.preventDefault();
+    if (!shareEmail.trim()) return;
+    setBusy(true);
+    setShareError("");
+    try {
+      const member = await apiRequest(`/lists/${modal.listId}/shares`, {
+        token,
+        method: "POST",
+        body: JSON.stringify({ email: shareEmail.trim(), role: shareRole }),
+      });
+      setShareMembers((current) => [...current, member]);
+      setShareEmail("");
+    } catch (requestError) {
+      setShareError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function updateShare(member, role) {
+    setShareError("");
+    try {
+      const updated = await apiRequest(`/lists/${modal.listId}/shares/${member.id}`, {
+        token,
+        method: "PATCH",
+        body: JSON.stringify({ role }),
+      });
+      setShareMembers((current) => current.map((entry) => entry.id === member.id ? updated : entry));
+    } catch (requestError) {
+      setShareError(requestError.message);
+    }
+  }
+
+  async function removeShare(member) {
+    setShareError("");
+    try {
+      await apiRequest(`/lists/${modal.listId}/shares/${member.id}`, { token, method: "DELETE" });
+      setShareMembers((current) => current.filter((entry) => entry.id !== member.id));
+    } catch (requestError) {
+      setShareError(requestError.message);
+    }
+  }
+
   async function reorderItems(listId, draggedItemId, targetItemId) {
     if (draggedItemId === targetItemId) return;
     const list = lists.find((entry) => entry.id === listId);
@@ -544,8 +609,14 @@ function Dashboard({ token, user, onLogout }) {
     { id: "upcoming", label: "Upcoming", icon: "clock" },
     { id: "completed", label: "Completed", icon: "done" },
   ];
-  const viewTitle = { lists: "My Lists", today: "Today's Tasks", upcoming: "Upcoming Tasks", completed: "Completed Tasks", profile: "Your Profile", settings: "Settings" }[activeView];
-  const visibleLists = lists.map((list) => ({ ...list, visibleItems: visibleItems(list) })).filter((list) => activeView === "lists" || list.visibleItems.length);
+  const viewTitle = { lists: "My Lists", today: "Today's Tasks", upcoming: "Upcoming Tasks", completed: "Completed Tasks", "shared-with": "Shared with Me", "shared-by": "Shared by Me", profile: "Your Profile", settings: "Settings" }[activeView];
+  const visibleLists = lists
+    .map((list) => ({ ...list, visibleItems: visibleItems(list) }))
+    .filter((list) => {
+      if (activeView === "shared-with") return list.role !== "owner";
+      if (activeView === "shared-by") return list.role === "owner";
+      return activeView === "lists" || list.visibleItems.length;
+    });
 
   return (
     <main className="dashboard scenic">
@@ -557,8 +628,8 @@ function Dashboard({ token, user, onLogout }) {
         </nav>
         <p className="side-label">Sharing</p>
         <nav className="side-nav side-nav-muted" aria-label="Sharing">
-          <button title="List sharing is not available yet" onClick={() => setNotice("List sharing is coming soon.")}><Icon name="share" size={18} /><span>Shared with me</span></button>
-          <button title="List sharing is not available yet" onClick={() => setNotice("List sharing is coming soon.")}><Icon name="people" size={18} /><span>Shared by me</span></button>
+          <button className={activeView === "shared-with" ? "active" : ""} onClick={() => setActiveView("shared-with")}><Icon name="share" size={18} /><span>Shared with me</span></button>
+          <button className={activeView === "shared-by" ? "active" : ""} onClick={() => setActiveView("shared-by")}><Icon name="people" size={18} /><span>Shared by me</span></button>
         </nav>
         <p className="side-label">Account</p>
         <nav className="side-nav">
@@ -573,14 +644,14 @@ function Dashboard({ token, user, onLogout }) {
         <header className="dashboard-topbar"><div className="mobile-brand"><Brand compact /></div><div className="topbar-actions"><button className="round-button notification-button" aria-label="Notifications" onClick={() => setNotice(openCount ? `You have ${openCount} open task${openCount === 1 ? "" : "s"}.` : "You're all caught up!")}><Icon name="bell" size={18} /><i /></button><button className="user-pill" onClick={() => setActiveView("profile")}><span className="avatar">{firstName.slice(0, 1).toUpperCase()}</span><span>{user.full_name}</span></button></div></header>
         <div className="dashboard-content">
           <div className="welcome-row">
-            <div><h1>{activeView === "lists" ? `${greeting}, ${firstName}` : viewTitle}{activeView === "lists" && <span className="wave"> 👋</span>}</h1><p>{activeView === "lists" ? `You have ${openCount} open task${openCount === 1 ? "" : "s"} across ${lists.length} list${lists.length === 1 ? "" : "s"}. Let's make progress.` : activeView === "profile" ? "Manage your TaskFlow account." : activeView === "settings" ? "Your account preferences." : `A clear view of your ${activeView} work.`}</p></div>
+            <div><h1>{activeView === "lists" ? `${greeting}, ${firstName}` : viewTitle}{activeView === "lists" && <span className="wave"> 👋</span>}</h1><p>{activeView === "lists" ? `You have ${openCount} open task${openCount === 1 ? "" : "s"} across ${lists.length} list${lists.length === 1 ? "" : "s"}. Let's make progress.` : activeView === "profile" ? "Manage your TaskFlow account." : activeView === "settings" ? "Your account preferences." : `A clear view of your ${activeView} work.`}</p></div><button className="round-button theme-button" aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`} aria-pressed={theme === "dark"} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}><Icon name={theme === "dark" ? "sun" : "moon"} size={17} /><span>{theme === "dark" ? "Light mode" : "Dark mode"}</span></button>
           </div>
           {(error || notice) && <div className={error ? "dashboard-alert error-alert" : "dashboard-alert"} role="status">{error || notice}<button onClick={() => { setError(""); setNotice(""); }} aria-label="Dismiss"><Icon name="close" size={16} /></button></div>}
 
           {activeView === "profile" ? (
             <section className="profile-panel"><div className="profile-avatar">{firstName.slice(0, 1).toUpperCase()}</div><div><h2>{user.full_name}</h2><p>{user.email}</p><span className={`status-tag ${user.is_verified ? "verified" : ""}`}>{user.is_verified ? "Email verified" : "Email not verified"}</span></div><button className="button button-secondary profile-logout" onClick={onLogout}>Log out</button></section>
           ) : activeView === "settings" ? (
-            <section className="profile-panel settings-panel"><div className="setting-icon"><Icon name="settings" size={24} /></div><div><h2>Account settings</h2><p>Signed in as {user.email}</p><button className="text-button" onClick={onLogout}>Log out of TaskFlow <Icon name="arrow" size={16} /></button></div></section>
+            <section className="profile-panel settings-panel"><div className="setting-icon"><Icon name="settings" size={24} /></div><div className="settings-content"><h2>Appearance</h2><p>Choose how TaskFlow looks on this device.</p><label className="theme-setting"><span><strong>{theme === "dark" ? "Dark mode" : "Light mode"}</strong><small>{theme === "dark" ? "Dim colors for low-light work" : "Bright colors for everyday use"}</small></span><input type="checkbox" checked={theme === "dark"} onChange={(event) => setTheme(event.target.checked ? "dark" : "light")} /><span className="theme-toggle" aria-hidden="true" /></label><button className="text-button" onClick={onLogout}>Log out of TaskFlow <Icon name="arrow" size={16} /></button></div></section>
           ) : (
             <>
               {activeView === "lists" && <section className="stats-grid" aria-label="Task summary">
@@ -590,12 +661,16 @@ function Dashboard({ token, user, onLogout }) {
                 <StatCard icon="check" value={`${progress}%`} label="Today's progress" color="pink" />
               </section>}
               <div className="list-heading"><h2>{viewTitle}</h2>{activeView === "lists" && <button className="round-button add-list-button" aria-label="Create a list" onClick={() => { setInput(""); setModal({ type: "list" }); }}><Icon name="plus" size={22} /></button>}</div>
-              {loading ? <div className="empty-state">Loading your lists…</div> : visibleLists.length ? <div className="lists-grid">{visibleLists.map((list) => <ListCard key={list.id} list={list} onAdd={() => { setInput(""); setDueDate(""); setModal({ type: "task", listId: list.id, listName: list.name }); }} onToggle={toggleItem} onEditItem={editItem} onRename={() => renameList(list)} onDelete={() => deleteList(list)} onDeleteItem={deleteItem} onClearCompleted={() => clearCompletedItems(list)} onReorderItems={reorderItems} editable={activeView === "lists"} />)}</div> : <div className="empty-state"><div className="empty-icon"><Icon name={activeView === "lists" ? "lists" : "done"} size={25} /></div><h3>{activeView === "lists" ? "Your first list starts here" : "Nothing to see here yet"}</h3><p>{activeView === "lists" ? "Create a list and gather all your next steps in one place." : "Tasks matching this view will show up here."}</p>{activeView === "lists" && <button className="button button-primary" onClick={() => { setInput(""); setModal({ type: "list" }); }}><Icon name="plus" size={18} /> Create your first list</button>}</div>}
+              {loading ? <div className="empty-state">Loading your lists…</div> : visibleLists.length ? <div className="lists-grid">{visibleLists.map((list) => <ListCard key={list.id} list={list} onAdd={() => { setInput(""); setDueDate(""); setModal({ type: "task", listId: list.id, listName: list.name }); }} onToggle={toggleItem} onEditItem={editItem} onRename={() => renameList(list)} onDelete={() => deleteList(list)} onDeleteItem={deleteItem} onClearCompleted={() => clearCompletedItems(list)} onReorderItems={reorderItems} onShare={() => openShare(list)} editable={list.role === "owner" || list.role === "editor"} />)}</div> : <div className="empty-state"><div className="empty-icon"><Icon name={activeView === "lists" ? "lists" : "done"} size={25} /></div><h3>{activeView === "lists" ? "Your first list starts here" : "Nothing to see here yet"}</h3><p>{activeView === "lists" ? "Create a list and gather all your next steps in one place." : "Tasks matching this view will show up here."}</p>{activeView === "lists" && <button className="button button-primary" onClick={() => { setInput(""); setModal({ type: "list" }); }}><Icon name="plus" size={18} /> Create your first list</button>}</div>}
             </>
           )}
         </div>
       </section>
-      {modal && <Modal title={modal.type === "list" ? "Create a list" : `Add a task to ${modal.listName}`} onClose={() => setModal(null)}>
+      {modal && modal.type === "share" ? <Modal title={`Share ${modal.listName}`} onClose={() => setModal(null)}>
+        {shareError && <div className="dashboard-alert error-alert share-error" role="alert">{shareError}<button onClick={() => setShareError("")} aria-label="Dismiss error"><Icon name="close" size={16} /></button></div>}
+        <form className="modal-form share-form" onSubmit={addShare}><label>Email address<input type="email" required value={shareEmail} onChange={(event) => setShareEmail(event.target.value)} placeholder="person@example.com" /></label><label>Access<select value={shareRole} onChange={(event) => setShareRole(event.target.value)}><option value="viewer">Viewer</option><option value="editor">Editor</option></select></label><div className="modal-actions"><button type="button" className="button button-secondary" onClick={() => setModal(null)}>Close</button><button className="button button-primary" disabled={busy}>{busy ? "Adding…" : "Share list"}</button></div></form>
+        <div className="share-members"><h3>People with access</h3>{shareMembers.length ? shareMembers.map((member) => <div className="share-member" key={member.id}><div><strong>{member.full_name}</strong><span>{member.email}</span></div><select aria-label={`Role for ${member.full_name}`} value={member.role} onChange={(event) => updateShare(member, event.target.value)}><option value="viewer">Viewer</option><option value="editor">Editor</option></select><button className="icon-button" aria-label={`Remove ${member.full_name}`} onClick={() => removeShare(member)}><Icon name="trash" size={15} /></button></div>) : <p>No one else has access yet.</p>}</div>
+      </Modal> : modal && <Modal title={modal.type === "list" ? "Create a list" : `Add a task to ${modal.listName}`} onClose={() => setModal(null)}>
         <form className="modal-form" onSubmit={submitModal}><label>{modal.type === "list" ? "List name" : "Task"}<input autoFocus required maxLength={modal.type === "list" ? 120 : 200} value={input} onChange={(event) => setInput(event.target.value)} placeholder={modal.type === "list" ? "e.g. Work, Personal…" : "What do you need to do?"} /></label>{modal.type === "task" && <label>Due date <input type="date" value={dueDate} onChange={(event) => setDueDate(event.target.value)} /></label>}<div className="modal-actions"><button type="button" className="button button-secondary" onClick={() => setModal(null)}>Cancel</button><button className="button button-primary" disabled={busy}>{busy ? "Saving…" : modal.type === "list" ? "Create list" : "Add task"}</button></div></form>
       </Modal>}
     </main>
@@ -606,7 +681,7 @@ function StatCard({ icon, value, label, color }) {
   return <article className="stat-card"><span className={`stat-icon ${color}`}><Icon name={icon} size={21} /></span><div><strong>{value}</strong><span>{label}</span></div></article>;
 }
 
-function ListCard({ list, onAdd, onToggle, onEditItem, onRename, onDelete, onDeleteItem, onClearCompleted, onReorderItems, editable }) {
+function ListCard({ list, onAdd, onToggle, onEditItem, onRename, onDelete, onDeleteItem, onClearCompleted, onReorderItems, onShare, editable }) {
   const [taskFilter, setTaskFilter] = useState("all");
   const done = list.visibleItems.filter((item) => item.is_done).length;
   const total = list.visibleItems.length;
@@ -618,16 +693,16 @@ function ListCard({ list, onAdd, onToggle, onEditItem, onRename, onDelete, onDel
     activeTaskFilter === "open" ? !item.is_done : activeTaskFilter === "done" ? item.is_done : true
   ));
   return <article className="list-card">
-    <div className="list-card-heading"><h3><span className="list-icon"><Icon name="lists" size={17} /></span>{list.name}</h3>{editable && <div className="list-actions"><button className="icon-button" aria-label={`Rename ${list.name}`} onClick={onRename}><Icon name="edit" size={16} /></button><button className="icon-button" aria-label={`Delete ${list.name}`} onClick={onDelete}><Icon name="trash" size={16} /></button></div>}</div>
+    <div className="list-card-heading"><h3><span className="list-icon"><Icon name="lists" size={17} /></span>{list.name}</h3><div className="list-actions">{list.role === "owner" && <button className="icon-button" aria-label={`Share ${list.name}`} onClick={onShare}><Icon name="share" size={16} /></button>}{editable && <><button className="icon-button" aria-label={`Rename ${list.name}`} onClick={onRename}><Icon name="edit" size={16} /></button>{list.role === "owner" && <button className="icon-button" aria-label={`Delete ${list.name}`} onClick={onDelete}><Icon name="trash" size={16} /></button>}</>}</div></div>
     <div className="progress-info"><span>{openCount} open</span><span>{percent}% done</span></div><div className="progress-track"><span style={{ width: `${percent}%` }} /></div>
     {editable && <div className="list-task-tools"><div className="task-filter" role="group" aria-label={`Filter ${list.name} tasks`}>{[["all", "All"], ["open", "Open"], ["done", "Done"]].map(([value, label]) => <button key={value} className={taskFilter === value ? "active" : ""} aria-pressed={taskFilter === value} onClick={() => setTaskFilter(value)}>{label}</button>)}</div>{completedCount > 0 && <button className="clear-completed" onClick={onClearCompleted}>Clear completed</button>}</div>}
     <ul className="task-list">{filteredItems.length ? filteredItems.map((item) => {
       const overdue = !item.is_done && item.due_date && item.due_date < getLocalDate();
       return <li key={item.id} className={`${item.is_done ? "task-done" : ""}${overdue ? " task-overdue" : ""}`} onDragOver={(event) => { if (editable && taskFilter === "all") event.preventDefault(); }} onDrop={(event) => { if (!editable || taskFilter !== "all") return; event.preventDefault(); const draggedId = Number(event.dataTransfer.getData("text/plain")); if (draggedId) onReorderItems(list.id, draggedId, item.id); }}>
-        <div className="task-completion"><button className={`task-check ${item.is_done ? "checked" : ""}`} onClick={() => onToggle(item)} aria-label={`${item.is_done ? "Mark undone" : "Mark done"}: ${item.title}`}>{item.is_done && <Icon name="check" size={14} />}</button><small className="task-completion-label">{item.is_done ? "Mark undone" : "Mark done"}</small></div>
+        <div className="task-completion"><button className={`task-check ${item.is_done ? "checked" : ""}`} onClick={() => editable && onToggle(item)} disabled={!editable} aria-label={`${item.is_done ? "Mark undone" : "Mark done"}: ${item.title}`}>{item.is_done && <Icon name="check" size={14} />}</button><small className="task-completion-label">{item.is_done ? "Mark undone" : "Mark done"}</small></div>
         <span className="task-title">{item.title}{item.due_date && <small className={`task-due${overdue ? " overdue-due" : ""}`}>{overdue ? "Overdue · " : ""}{item.due_date}</small>}</span>
         {editable && <button className="task-drag-handle" draggable={taskFilter === "all"} aria-label={`Drag to reorder ${item.title}`} title={taskFilter === "all" ? "Drag to reorder task" : "Choose All to reorder tasks"} onDragStart={(event) => { event.dataTransfer.setData("text/plain", String(item.id)); event.dataTransfer.effectAllowed = "move"; }}><Icon name="grip" size={15} /><span>Drag</span></button>}
-        <button className="task-edit" aria-label={`Edit ${item.title}`} onClick={() => onEditItem(item)}><Icon name="edit" size={15} /></button>
+        {editable && <button className="task-edit" aria-label={`Edit ${item.title}`} onClick={() => onEditItem(item)}><Icon name="edit" size={15} /></button>}
         {editable && <button className="task-delete" aria-label={`Delete ${item.title}`} onClick={() => onDeleteItem(item)}><Icon name="close" size={15} /></button>}
       </li>;
     }) : <li className="no-tasks">{taskFilter === "open" ? "No open tasks" : taskFilter === "done" ? "No completed tasks" : "No tasks in this view"}</li>}</ul>
@@ -636,6 +711,13 @@ function ListCard({ list, onAdd, onToggle, onEditItem, onRename, onDelete, onDel
 }
 
 export default function App() {
+  const [theme, setTheme] = useState(() => localStorage.getItem("taskflow_theme") || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("taskflow_theme", theme);
+  }, [theme]);
+
   const verifyToken = useMemo(() => new URLSearchParams(window.location.search).get("token"), []);
   const passwordResetToken = useMemo(() => new URLSearchParams(window.location.search).get("reset_token"), []);
   const [page, setPage] = useState(passwordResetToken ? "password-reset" : verifyToken ? "verify" : "login");
@@ -709,6 +791,6 @@ export default function App() {
   if (user && !user.is_verified) {
     return <CheckInbox email={user.email} onNavigate={setPage} onLogout={logout} />;
   }
-  if (user && token) return <Dashboard key={user.id} token={token} user={user} onLogout={logout} />;
+  if (user && token) return <Dashboard key={user.id} token={token} user={user} onLogout={logout} theme={theme} setTheme={setTheme} />;
   return <AuthPage mode="login" onNavigate={setPage} onAuthenticated={handleAuthenticated} onVerificationRequired={handleVerificationRequired} />;
 }
