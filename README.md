@@ -15,6 +15,11 @@ TaskFlow is a full-stack to-do list application with account verification, task 
 - Share lists with other users as viewers or editors, and manage their access.
 - Choose light or dark mode.
 
+  
+####Test account
+email:stevemokaya13102@gmail.com
+password:@Mokaya13102
+
 ## Stack and Hosting
 
 - **Frontend:** React 19 and Vite 6
